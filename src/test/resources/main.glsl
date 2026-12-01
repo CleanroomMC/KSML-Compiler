@@ -4,6 +4,13 @@
 
 #define CALL(x) math.add_checked(x, 2, true)
 
+void test()
+{
+
+}
+
+#define TEST 1
+
 void main()
 {
 #ifdef TEST_1

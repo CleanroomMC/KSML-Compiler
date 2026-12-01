@@ -1,6 +1,7 @@
 package com.cleanroommc.ksmlc;
 
 import chaos.unity.nenggao.AbstractSpan;
+import com.cleanroommc.ksmlc.glsl.grammar.GLSLLexer;
 import com.cleanroommc.ksmlc.glsl.grammar.GLSLParser;
 import com.cleanroommc.ksmlc.glsl.grammar.GLSLParserBaseListener;
 
@@ -146,13 +147,6 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
     @Override
     public void enterExternal_declaration(GLSLParser.External_declarationContext ctx) {
         seenDeclaration = true;
-        String text = source.source();
-        int offset = ctx.start.getStartIndex();
-        int lineStart = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('\r', offset - 1)) + 1;
-        String prefix = text.substring(lineStart, offset);
-        boolean startsLine = prefix.isBlank();
-        rewriter.insertBefore(ctx.start, String.format("%s#line %d %d\n%s",
-                startsLine ? "" : "\n", ctx.start.getLine() + lineOffset, fileId, startsLine ? prefix : ""));
     }
 
     @Override
@@ -173,6 +167,29 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
                 unqualifiedFunctionCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name, span));
             }
         }, true, version);
+
+        Token first = ctx.external_declaration().isEmpty()
+                ? rewriter.getTokenStream().get(rewriter.getTokenStream().size() - 1)
+                : ctx.external_declaration(0).start;
+
+        for (int i = 0; i < first.getTokenIndex(); i++) {
+            var token = rewriter.getTokenStream().get(i);
+            if (token.getType() == GLSLLexer.PREPROCESSOR_DIRECTIVE) {
+                first = token;
+                break;
+            }
+        }
+
+        if (first.getType() != Token.EOF) {
+            String text = source.source();
+            int offset = first.getStartIndex();
+            int lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+            String prefix = text.substring(lineStart, offset);
+            boolean startsLine = prefix.isBlank();
+            rewriter.insertBefore(first, String.format("%s#line %d %d\n%s",
+                    startsLine ? "" : "\n", first.getLine() + lineOffset, fileId, startsLine ? prefix : ""));
+        }
+
         KSMLChecker.checkUnqualifiedCalls(source, unqualifiedFunctionCalls, selected, nativeNames);
         for (var module : selected) {
             var required = GLVersion.parse(module.sourceFile, module.glVersion, module.glProfile,

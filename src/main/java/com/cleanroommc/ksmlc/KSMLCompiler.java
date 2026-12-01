@@ -147,7 +147,7 @@ public class KSMLCompiler {
         assembleKSMLModuleHeaders(selected, requiredFunctions, result);
         assembleKSMLModuleBodies(selected, requiredFunctions, moduleRewriters, result);
         assembleKSMLExportedStubs(selected, exportedFunctions, result);
-        result.append("/* GLSL SHADER DEFINITION */\n\n");
+        result.append("/* GLSL SHADER PRE-DEFINITIONS END */\n\n");
         result.append(strippedGLSL.stripLeading());
         return result.toString();
     }
