@@ -53,6 +53,7 @@ public class KSMLCompiler {
         lastSources = Collections.unmodifiableList(sources);
         var enabledFeatures = Set.copyOf(Arrays.asList(features));
         var modules = new HashSet<String>();
+        var moduleRewriters = new HashMap<String, TokenStreamRewriter>();
 
         for (SourceFile input : ksmlSources) {
             sources.add(SourceFile.fromString(input.fileName(), input.source()));
@@ -117,17 +118,20 @@ public class KSMLCompiler {
             }
 
             contexts.add(context);
+            moduleRewriters.put(context.moduleName, parsed.rewriter());
         }
 
         failOnErrors(sources, diagnosticStream, enableColor);
 
         var selected = new ArrayList<KSMLFileContext>();
         var postBuilder = new GLSLPostStrippingContext.Builder();
-        new ParseTreeWalker().walk(new GLSLRewriteListener(parsedShader.rewriter(), shader, contexts,
-                selected, postBuilder, ksmlSources.length, lineOffset, parsedShader.preprocessorDirectives()), parsedShader.tree());
+        var shaderListener = new GLSLRewriteListener(parsedShader.rewriter(), shader, contexts,
+                selected, postBuilder, ksmlSources.length, lineOffset, parsedShader.preprocessorDirectives());
+        new ParseTreeWalker().walk(shaderListener, parsedShader.tree());
         var strippedGLSL = parsedShader.rewriter().getText();
 
-        new KSMLChecker(selected).check();
+        var requiredFunctions = selectFunctions(selected, shaderListener.referencedFunctions);
+        new KSMLChecker(selected, requiredFunctions).check();
 
         failOnErrors(sources, diagnosticStream, enableColor);
 
@@ -136,9 +140,13 @@ public class KSMLCompiler {
         var result = new StringBuilder();
         assembleGLSLVersion(postBuilder.build(), result);
         injectFileIdMappingComment(sources, result);
-        assembleKSMLModuleHeaders(selected, result);
-        assembleKSMLModuleBodies(selected, result);
-        assembleKSMLExportedStubs(selected, result);
+        var exportedFunctions = new HashMap<String, Set<String>>();
+        for (var reference : shaderListener.referencedFunctions) {
+            exportedFunctions.computeIfAbsent(reference.module(), key -> new HashSet<>()).add(reference.memberName());
+        }
+        assembleKSMLModuleHeaders(selected, requiredFunctions, result);
+        assembleKSMLModuleBodies(selected, requiredFunctions, moduleRewriters, result);
+        assembleKSMLExportedStubs(selected, exportedFunctions, result);
         result.append("/* GLSL SHADER DEFINITION */\n\n");
         result.append(strippedGLSL.stripLeading());
         return result.toString();
@@ -180,10 +188,56 @@ public class KSMLCompiler {
         builder.append(ctx.extensions);
     }
 
+    private Map<String, Set<String>> selectFunctions(
+            List<KSMLFileContext> contexts,
+            List<KSMLFileContext.ModuleMemberReference> shaderReferences) {
+
+        var modules = new HashMap<String, KSMLFileContext>();
+        var required = new HashMap<String, Set<String>>();
+        var pending = new ArrayDeque<>(shaderReferences);
+
+        for (var ctx : contexts) {
+            modules.put(ctx.moduleName, ctx);
+            required.put(ctx.moduleName, new HashSet<>());
+            var bodyReferences = new HashSet<KSMLFileContext.ModuleMemberReference>();
+            for (var body : ctx.functionBodies) {
+                bodyReferences.addAll(body.references());
+            }
+            for (var reference : ctx.moduleMemberReferences) {
+                if (!bodyReferences.contains(reference)) {
+                    pending.add(reference);
+                }
+            }
+        }
+
+        while (!pending.isEmpty()) {
+            var reference = pending.removeFirst();
+            var functions = required.get(reference.module());
+            if (functions != null && functions.add(reference.memberName())) {
+                for (var body : modules.get(reference.module()).functionBodies) {
+                    if (body.name().equals(reference.memberName())) {
+                        pending.addAll(body.references());
+                    }
+                }
+            }
+        }
+
+        return required;
+    }
+
     // Responsible for assembling KSML module's functions as function prototypes first so circular
     // dependencies can be properly resolved on assembled GLSL shader code.
-    private void assembleKSMLModuleHeaders(final List<KSMLFileContext> contexts, final StringBuilder builder) {
+    private void assembleKSMLModuleHeaders(
+            List<KSMLFileContext> contexts,
+            Map<String, Set<String>> requiredFunctions,
+            StringBuilder builder) {
+
         for (var ctx : contexts) {
+            var required = requiredFunctions.get(ctx.moduleName);
+            if (required.isEmpty()) {
+                continue;
+            }
+
             var glProfile = ctx.glProfile;
             if (glProfile == null && Integer.parseInt(ctx.glVersion) >= 150) {
                 glProfile = "core";
@@ -196,30 +250,74 @@ public class KSMLCompiler {
             }
             builder.append(" */\n");
             builder.append("/* AUTO-GENERATED PROTOTYPES */\n\n");
-            for (var declaration : ctx.declarationPrototypes) {
-                builder.append(declaration).append(";\n");
+            for (int i = 0; i < ctx.functions.size(); i++) {
+                if (required.contains(ctx.functions.get(i).name())) {
+                    builder.append(ctx.declarationPrototypes.get(i)).append(";\n");
+                }
             }
             builder.append('\n');
         }
     }
 
-    private void assembleKSMLModuleBodies(final List<KSMLFileContext> contexts, final StringBuilder builder) {
+    private void assembleKSMLModuleBodies(
+            List<KSMLFileContext> contexts,
+            Map<String, Set<String>> requiredFunctions,
+            Map<String, TokenStreamRewriter> moduleRewriters,
+            StringBuilder builder) {
+
         for (var ctx : contexts) {
-            builder.append(String.format("/* MODULE \"%s\" DEFINITIONS */\n\n", ctx.moduleName));
-            builder.append(ctx.strippedSource.stripLeading());
-            builder.append('\n');
+            var rewriter = moduleRewriters.get(ctx.moduleName);
+            var tokens = rewriter.getTokenStream();
+            for (var body : ctx.functionBodies) {
+                if (requiredFunctions.get(ctx.moduleName).contains(body.name())) {
+                    continue;
+                }
+
+                int start = body.startToken();
+                int stop = body.stopToken();
+                while (stop + 1 < tokens.size() && tokens.get(stop + 1).getText().isBlank()) {
+                    stop++;
+                }
+                for (int i = start; i <= stop; i++) {
+                    if (tokens.get(i).getType() == KSMLLexer.PREPROCESSOR_DIRECTIVE) {
+                        if (start < i) {
+                            rewriter.delete(start, i - 1);
+                        }
+                        start = i + 1;
+                    }
+                }
+                if (start <= stop) {
+                    rewriter.delete(start, stop);
+                }
+            }
+            String body = rewriter.getText().stripLeading();
+            if (!body.isBlank()) {
+                builder.append(String.format("/* MODULE \"%s\" DEFINITIONS */\n\n", ctx.moduleName));
+                builder.append(body).append('\n');
+            }
         }
     }
 
-    private void assembleKSMLExportedStubs(final List<KSMLFileContext> contexts, final StringBuilder builder) {
-        if (contexts.stream().allMatch(ctx -> ctx.exportedWrappers.isEmpty())) {
-            return;
-        }
+    private void assembleKSMLExportedStubs(
+            List<KSMLFileContext> contexts,
+            Map<String, Set<String>> exportedFunctions,
+            StringBuilder builder) {
 
-        builder.append("/* EXPORTED STUB */\n\n");
+        boolean started = false;
         for (var ctx : contexts) {
-            for (var stub : ctx.exportedWrappers) {
-                builder.append(stub).append('\n');
+            var required = exportedFunctions.getOrDefault(ctx.moduleName, Set.of());
+            int wrapper = 0;
+            for (var function : ctx.functions) {
+                if (function.exported()) {
+                    if (required.contains(function.name())) {
+                        if (!started) {
+                            builder.append("/* EXPORTED STUB */\n\n");
+                            started = true;
+                        }
+                        builder.append(ctx.exportedWrappers.get(wrapper)).append('\n');
+                    }
+                    wrapper++;
+                }
             }
         }
     }

@@ -8,8 +8,7 @@ A compiler for the KSML language (also known as Kirino Shader Meta Language).
 ## How to use it?
 
 `KSMLCompiler` accepts a GLSL shader, the available KSML source files, and the
-feature names to enable. It also requires an argument to specify the program profile context (`"core"`,
-`"compat"`, or `"compatibility"`).
+feature names to enable.
 
 ```java
 KSMLCompiler compiler = new KSMLCompiler(

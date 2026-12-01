@@ -3,12 +3,7 @@ package com.cleanroommc.ksmlc;
 import com.cleanroommc.ksmlc.glsl.grammar.KSMLParser.*;
 import com.cleanroommc.ksmlc.glsl.grammar.KSMLParserBaseListener;
 
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.IdentityHashMap;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.TokenStreamRewriter;
@@ -28,6 +23,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
     private final Set<String> macroStructNames = new HashSet<>();
     private final ArrayList<KSMLFileContext.UnqualifiedFunctionCall> macroCalls = new ArrayList<>();
     private final Set<String> dependencies = new HashSet<>();
+    private final ArrayList<KSMLFileContext.ModuleMemberReference> functionReferences = new ArrayList<>();
     private int lastRequiresLine = -1;
     private @Nullable String moduleName;
     private @Nullable GLVersion moduleVersion;
@@ -97,6 +93,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
 
     @Override
     public void enterKsmlDeclaration(KsmlDeclarationContext ctx) {
+        functionReferences.clear();
         enabled = isEnabled(ctx);
         exported = false;
         functionVersion = moduleVersion;
@@ -187,9 +184,12 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
             var modules = new HashSet<>(dependencies);
             modules.add(Objects.requireNonNull(moduleName));
             preprocessorDirectives.rewrite(ctx.start.getTokenIndex(), ctx.stop.getTokenIndex(), modules,
-                    ref -> builder.addModuleMemberReference(ref.module(), ref.memberName(), ref.span(), ref.callerVersion(), ref.argumentCount()),
+                    builder::addModuleMemberReference,
                     (name, span) -> macroCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name, span)),
                     false, functionVersion);
+            builder.addFunctionBody(new KSMLFileContext.FunctionBody(
+                    ctx.codeBlock().function_definition().function_prototype().IDENTIFIER().getText(),
+                    ctx.start.getTokenIndex(), ctx.stop.getTokenIndex(), List.copyOf(functionReferences)));
         }
     }
 
@@ -198,7 +198,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
         var modules = new HashSet<>(dependencies);
         modules.add(Objects.requireNonNull(moduleName));
         preprocessorDirectives.rewrite(0, rewriter.getTokenStream().size() - 1, modules,
-                ref -> builder.addModuleMemberReference(ref.module(), ref.memberName(), ref.span(), ref.callerVersion(), ref.argumentCount()),
+                builder::addModuleMemberReference,
                 (name, span) -> macroCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name, span)),
                 false, moduleVersion);
         for (var call : macroCalls) {
@@ -335,7 +335,9 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
             return;
         }
 
-        builder.addModuleMemberReference(module, name, Utils.spanFromToken(member.start), functionVersion, count);
+        var reference = new KSMLFileContext.ModuleMemberReference(module, name, Utils.spanFromToken(member.start), functionVersion, count);
+        builder.addModuleMemberReference(reference);
+        functionReferences.add(reference);
         rewriter.replace(member.start, member.stop, Utils.synthesizeModuleMemberName(module, name));
     }
 

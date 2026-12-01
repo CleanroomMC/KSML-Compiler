@@ -2,7 +2,9 @@ package com.cleanroommc.ksmlc;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -43,9 +45,11 @@ public class KSMLChecker {
             "unpackUnorm4x8", "usubBorrow");
 
     private final List<KSMLFileContext> contexts;
+    private final Map<String, Set<String>> requiredFunctions;
 
-    KSMLChecker(List<KSMLFileContext> contexts) {
+    KSMLChecker(List<KSMLFileContext> contexts, Map<String, Set<String>> requiredFunctions) {
         this.contexts = contexts;
+        this.requiredFunctions = requiredFunctions;
     }
 
     public void check() {
@@ -72,6 +76,13 @@ public class KSMLChecker {
             checkUnqualifiedCalls(ctx.sourceFile, ctx.unqualifiedFunctionCalls,
                     contexts.stream().filter(target -> target.moduleName.equals(ctx.moduleName) || ctx.requiredModules.contains(target.moduleName)).toList(), Set.of());
 
+            var unusedReferences = new HashSet<KSMLFileContext.ModuleMemberReference>();
+            for (var body : ctx.functionBodies) {
+                if (!requiredFunctions.get(ctx.moduleName).contains(body.name())) {
+                    unusedReferences.addAll(body.references());
+                }
+            }
+
             for (var ref : ctx.moduleMemberReferences) {
                 if (!ctx.moduleName.equals(ref.module()) && !ctx.requiredModules.contains(ref.module())) {
                     Utils.error(ctx.sourceFile, ref.span(), "Module \"%s\" must be declared with \"@requires\"", ref.module());
@@ -84,7 +95,7 @@ public class KSMLChecker {
                     continue;
                 }
 
-                checkCall(ctx.sourceFile, ref, target, false);
+                checkCall(ctx.sourceFile, ref, target, false, !unusedReferences.contains(ref));
             }
         }
     }
@@ -113,7 +124,8 @@ public class KSMLChecker {
             SourceFile source,
             KSMLFileContext.ModuleMemberReference ref,
             KSMLFileContext target,
-            boolean shader) {
+            boolean shader,
+            boolean checkVersion) {
 
         var functions = target.functions.stream().filter(f -> f.name().equals(ref.memberName())).toList();
         if (functions.isEmpty()) {
@@ -136,7 +148,7 @@ public class KSMLChecker {
             return;
         }
 
-        if (ref.callerVersion() != null && functions.stream().allMatch(f -> f.version() != null && !ref.callerVersion().satisfies(f.version()))) {
+        if (checkVersion && ref.callerVersion() != null && functions.stream().allMatch(f -> f.version() != null && !ref.callerVersion().satisfies(f.version()))) {
             var required = functions.stream()
                     .map(KSMLFileContext.FunctionInfo::version)
                     .filter(Objects::nonNull)

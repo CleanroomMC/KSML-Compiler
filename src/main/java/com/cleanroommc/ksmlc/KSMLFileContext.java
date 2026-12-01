@@ -31,6 +31,9 @@ public class KSMLFileContext {
             AbstractSpan span) {
     }
 
+    public record FunctionBody(String name, int startToken, int stopToken, List<ModuleMemberReference> references) {
+    }
+
     public record ModuleMemberReference(
             String module,
             String memberName,
@@ -61,6 +64,7 @@ public class KSMLFileContext {
     public final List<FunctionInfo> functions;
     public final List<String> exportedWrappers;
     public final String strippedSource;
+    final List<FunctionBody> functionBodies;
 
     private KSMLFileContext(
             final SourceFile sourceFile,
@@ -76,7 +80,8 @@ public class KSMLFileContext {
             final List<UnqualifiedFunctionCall> unqualifiedFunctionCalls,
             final List<FunctionInfo> functions,
             final List<String> exportedWrappers,
-            final String strippedSource) {
+            final String strippedSource,
+            final List<FunctionBody> functionBodies) {
 
         this.sourceFile = sourceFile;
         this.fileReportBuilder = sourceFile.reportBuilder();
@@ -93,6 +98,7 @@ public class KSMLFileContext {
         this.functions = List.copyOf(functions);
         this.exportedWrappers = List.copyOf(exportedWrappers);
         this.strippedSource = strippedSource;
+        this.functionBodies = List.copyOf(functionBodies);
     }
 
     public static class Builder {
@@ -110,6 +116,7 @@ public class KSMLFileContext {
         private final List<UnqualifiedFunctionCall> unqualifiedFunctionCalls = new ArrayList<>();
         private final List<FunctionInfo> functions = new ArrayList<>();
         private final List<String> exportedWrappers = new ArrayList<>();
+        private final List<FunctionBody> functionBodies = new ArrayList<>();
 
         public Builder(final SourceFile sourceFile) {
             this.sourceFile = sourceFile;
@@ -150,14 +157,12 @@ public class KSMLFileContext {
             declarationPrototypes.add(declaration);
         }
 
-        public void addModuleMemberReference(
-                String module,
-                String memberName,
-                AbstractSpan span,
-                @Nullable GLVersion callerVersion,
-                int argumentCount) {
+        public void addModuleMemberReference(ModuleMemberReference reference) {
+            moduleMemberReferences.add(reference);
+        }
 
-            moduleMemberReferences.add(new ModuleMemberReference(module, memberName, span, callerVersion, argumentCount));
+        public void addFunctionBody(FunctionBody body) {
+            functionBodies.add(body);
         }
 
         public void addFunction(FunctionInfo function) {
@@ -187,7 +192,8 @@ public class KSMLFileContext {
                     unqualifiedFunctionCalls,
                     functions,
                     exportedWrappers,
-                    strippedSource);
+                    strippedSource,
+                    functionBodies);
         }
     }
 }

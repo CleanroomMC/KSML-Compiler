@@ -36,6 +36,7 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
     private final Set<String> nativeNames = new HashSet<>();
     private final Map<ParserRuleContext, Set<String>> structNames = new IdentityHashMap<>();
     private final List<KSMLFileContext.UnqualifiedFunctionCall> unqualifiedFunctionCalls = new ArrayList<>();
+    final List<KSMLFileContext.ModuleMemberReference> referencedFunctions = new ArrayList<>();
     private @Nullable GLVersion version;
     private boolean seenVersion;
     private boolean seenDeclaration;
@@ -163,7 +164,8 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
             } else if (!imported.contains(ref.module())) {
                 Utils.error(source, ref.span(), "Module \"%s\" must be imported with \"// @import\"", ref.module());
             } else {
-                KSMLChecker.checkCall(source, ref, target, true);
+                referencedFunctions.add(ref);
+                KSMLChecker.checkCall(source, ref, target, true, true);
             }
         },
         (name, span) -> {
@@ -280,8 +282,9 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
         } else if (!imported.contains(module)) {
             Utils.error(source, Utils.spanFromToken(member.start), "Module \"%s\" must be imported with \"// @import\"", module);
         } else {
-            KSMLChecker.checkCall(source, new KSMLFileContext.ModuleMemberReference(module, name,
-                    Utils.spanFromToken(member.start), version, count), target, true);
+            var reference = new KSMLFileContext.ModuleMemberReference(module, name, Utils.spanFromToken(member.start), version, count);
+            referencedFunctions.add(reference);
+            KSMLChecker.checkCall(source, reference, target, true, true);
             rewriter.replace(member.start, member.stop, Utils.synthesizeExportedMemberName(module, name));
         }
     }
