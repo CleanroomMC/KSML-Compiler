@@ -183,10 +183,13 @@ public class KSMLCompiler {
             if (ctx.versionProfile != null) {
                 builder.append(' ').append(ctx.versionProfile);
             }
-            builder.append("\n\n");
+            builder.append('\n');
         }
-        builder.append("/* GLSL SHADER PRE-DEFINITIONS */\n");
         builder.append(ctx.extensions);
+        if (ctx.version != null || !ctx.extensions.isEmpty()) {
+            builder.append('\n');
+        }
+        builder.append("/* GLSL SHADER PRE-DEFINITIONS BEGIN */\n");
     }
 
     private Map<String, Set<String>> selectFunctions(
