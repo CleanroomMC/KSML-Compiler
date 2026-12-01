@@ -171,7 +171,8 @@ public class KSMLCompiler {
         fileIds.sort(Comparator.comparing((Integer id) -> sources.get(id).fileName()).thenComparingInt(Integer::intValue));
         builder.append("/* File Mapping:\n");
         for (int id : fileIds) {
-            builder.append(String.format(" * %s <-> %d\n", sources.get(id).fileName(), id));
+            String fileName = sources.get(id).fileName().replace("*/", "* /");
+            builder.append(String.format(" * %s <-> %d\n", fileName, id));
         }
         builder.append(" */\n");
     }
