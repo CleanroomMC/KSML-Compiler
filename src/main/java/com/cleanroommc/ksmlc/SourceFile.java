@@ -72,6 +72,8 @@ public record SourceFile(
     }
 
     public static SourceFile fromString(String fileName, String source) {
+        source = source.replace("\r\n", "\n").replace('\r', '\n');
+
         var key = new File(System.getProperty("java.io.tmpdir"),
                 "ksmlc_memory/" + UUID.nameUUIDFromBytes((fileName + '\0' + source).getBytes(StandardCharsets.UTF_8)));
 
