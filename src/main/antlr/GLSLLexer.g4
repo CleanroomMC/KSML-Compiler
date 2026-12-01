@@ -10,10 +10,6 @@
 
 lexer grammar GLSLLexer;
 
-// Removed channels block
-
-// KSML Specific tokens
-
 ATOMIC_UINT            : 'atomic_uint';
 ATTRIBUTE              : 'attribute';
 BOOL                   : 'bool';
@@ -244,7 +240,7 @@ LEFT_PAREN    : '(';
 MOD_ASSIGN    : '%=';
 MUL_ASSIGN    : '*=';
 NE_OP         : '!=';
-NUMBER_SIGN   : '#' -> pushMode(DIRECTIVE_MODE); // Removed channel(DIRECTIVES)
+NUMBER_SIGN   : '#' -> pushMode(DIRECTIVE_MODE);
 OR_ASSIGN     : '|=';
 OR_OP         : '||';
 PERCENT       : '%';
@@ -275,6 +271,14 @@ FLOATCONSTANT:
 ;
 INTCONSTANT       : DECIMAL_CONSTANT | HEX_CONSTANT | OCTAL_CONSTANT;
 UINTCONSTANT      : INTCONSTANT INTEGER_SUFFIX;
+
+PREPROCESSOR_DIRECTIVE
+    : '#' [ \t]* ('define' | 'undef' | 'if' | 'ifdef' | 'ifndef' | 'elif' | 'else' | 'endif' | 'error' | 'pragma' | 'line')
+      (BLOCK_COMMENT | LINE_COMMENT | '\\' NEWLINE | ~[\r\n])*
+      -> channel(HIDDEN)
+    ;
+
+EMPTY_DIRECTIVE   : '#' [ \t]* (NEWLINE | EOF) -> channel(HIDDEN), type(PREPROCESSOR_DIRECTIVE);
 BLOCK_COMMENT     : '/*' .*? '*/'                           -> channel(HIDDEN);
 IMPORT_DIRECTIVE  : '//' [ \t]* '@import' ([ \t]+ ~[\r\n]*)?;
 LINE_COMMENT      : '//' (~ [\r\n\\] | '\\' (NEWLINE | .))* -> channel(HIDDEN);
@@ -282,96 +286,27 @@ LINE_CONTINUATION : '\\' NEWLINE                            -> channel(HIDDEN);
 IDENTIFIER        : [a-zA-Z_] [a-zA-Z0-9_]*;
 WHITE_SPACE       : [ \t\r\n]+ -> channel(HIDDEN);
 
-// --- MODES: Removed all instances of channel(DIRECTIVES) ---
-
 mode DIRECTIVE_MODE;
-DEFINE_DIRECTIVE    : 'define'    -> mode(DEFINE_DIRECTIVE_MODE);
-ELIF_DIRECTIVE      : 'elif'      -> popMode, mode(ELIF_DIRECTIVE_MODE);
-ELSE_DIRECTIVE      : 'else'      -> popMode, mode(PROGRAM_TEXT_MODE);
-ENDIF_DIRECTIVE     : 'endif'     -> popMode, popMode, popMode;
-ERROR_DIRECTIVE     : 'error'     -> mode(ERROR_DIRECTIVE_MODE);
 EXTENSION_DIRECTIVE : 'extension' -> mode(EXTENSION_DIRECTIVE_MODE);
-IF_DIRECTIVE        : 'if'        -> mode(IF_DIRECTIVE_MODE);
-IFDEF_DIRECTIVE     : 'ifdef'     -> mode(IFDEF_DIRECTIVE_MODE);
-IFNDEF_DIRECTIVE    : 'ifndef'    -> mode(IFDEF_DIRECTIVE_MODE);
-LINE_DIRECTIVE      : 'line'      -> mode(LINE_DIRECTIVE_MODE);
-PRAGMA_DIRECTIVE    : 'pragma'    -> mode(PRAGMA_DIRECTIVE_MODE);
-UNDEF_DIRECTIVE     : 'undef'     -> mode(UNDEF_DIRECTIVE_MODE);
 VERSION_DIRECTIVE   : 'version'   -> mode(VERSION_DIRECTIVE_MODE);
 SPACE_TAB_0         : SPACE_TAB   -> channel(HIDDEN), type(WHITE_SPACE);
 NEWLINE_0           : NEWLINE     -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-
-mode DEFINE_DIRECTIVE_MODE;
-MACRO_NAME  : IDENTIFIER MACRO_ARGS? -> mode(MACRO_TEXT_MODE);
-NEWLINE_1   : NEWLINE                -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-SPACE_TAB_1 : SPACE_TAB              -> channel(HIDDEN), type(WHITE_SPACE);
-
-mode ELIF_DIRECTIVE_MODE;
-CONSTANT_EXPRESSION : ~ [\r\n]+;
-NEWLINE_2           : NEWLINE   -> channel(HIDDEN), type(WHITE_SPACE), mode(PROGRAM_TEXT_MODE);
-
-mode ERROR_DIRECTIVE_MODE;
-ERROR_MESSAGE : ~ [\r\n]+;
-NEWLINE_3     : NEWLINE   -> channel(HIDDEN), type(WHITE_SPACE), popMode;
+DIRECTIVE_COMMENT   : (BLOCK_COMMENT | LINE_COMMENT) -> channel(HIDDEN);
 
 mode EXTENSION_DIRECTIVE_MODE;
-BEHAVIOR       : ('require' | 'enable' | 'warn' | 'disable');
-COLON_0        : COLON                                       -> type(COLON);
-EXTENSION_NAME : IDENTIFIER;
-NEWLINE_4      : NEWLINE                                     -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-SPACE_TAB_2    : SPACE_TAB                                   -> channel(HIDDEN), type(WHITE_SPACE);
-
-mode IF_DIRECTIVE_MODE;
-CONSTANT_EXPRESSION_0 : CONSTANT_EXPRESSION -> type(CONSTANT_EXPRESSION);
-NEWLINE_5             : NEWLINE             -> channel(HIDDEN), type(WHITE_SPACE), pushMode(PROGRAM_TEXT_MODE);
-
-mode IFDEF_DIRECTIVE_MODE;
-MACRO_IDENTIFIER : IDENTIFIER;
-NEWLINE_6        : NEWLINE    -> channel(HIDDEN), type(WHITE_SPACE), pushMode(PROGRAM_TEXT_MODE);
-SPACE_TAB_3      : SPACE_TAB  -> channel(HIDDEN), type(WHITE_SPACE);
-
-mode LINE_DIRECTIVE_MODE;
-LINE_EXPRESSION : ~ [\r\n]+;
-NEWLINE_7       : NEWLINE   -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-
-mode MACRO_TEXT_MODE;
-BLOCK_COMMENT_0    : BLOCK_COMMENT -> channel(HIDDEN), type(BLOCK_COMMENT);
-MACRO_ESC_NEWLINE  : '\\' NEWLINE;
-MACRO_ESC_SEQUENCE : '\\' .        -> type(MACRO_TEXT);
-MACRO_TEXT         : ~ [/\r\n\\]+;
-NEWLINE_8          : NEWLINE       -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-SLASH_0            : SLASH         -> more;
-
-mode PRAGMA_DIRECTIVE_MODE;
-DEBUG         : 'debug';
-LEFT_PAREN_0  : LEFT_PAREN  -> type(LEFT_PAREN);
-NEWLINE_9     : NEWLINE     -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-OFF           : 'off';
-ON            : 'on';
-OPTIMIZE      : 'optimize';
-RIGHT_PAREN_0 : RIGHT_PAREN -> type(RIGHT_PAREN);
-SPACE_TAB_5   : SPACE_TAB   -> channel(HIDDEN), type(WHITE_SPACE);
-STDGL         : 'STDGL';
-
-mode PROGRAM_TEXT_MODE;
-BLOCK_COMMENT_1 : BLOCK_COMMENT -> channel(HIDDEN), type(BLOCK_COMMENT);
-LINE_COMMENT_0  : LINE_COMMENT  -> channel(HIDDEN), type(LINE_COMMENT);
-NUMBER_SIGN_0:
-    NUMBER_SIGN -> type(NUMBER_SIGN), pushMode(DIRECTIVE_MODE)
-;
-PROGRAM_TEXT : ~ [#/]+;
-SLASH_1      : SLASH   -> more;
-
-mode UNDEF_DIRECTIVE_MODE;
-MACRO_IDENTIFIER_0 : MACRO_IDENTIFIER -> type(MACRO_IDENTIFIER);
-NEWLINE_10         : NEWLINE          -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-SPACE_TAB_6        : SPACE_TAB        -> channel(HIDDEN), type(WHITE_SPACE);
+BEHAVIOR          : ('require' | 'enable' | 'warn' | 'disable');
+COLON_0           : COLON -> type(COLON);
+EXTENSION_NAME    : IDENTIFIER;
+NEWLINE_4         : NEWLINE -> channel(HIDDEN), type(WHITE_SPACE), popMode;
+SPACE_TAB_2       : SPACE_TAB -> channel(HIDDEN), type(WHITE_SPACE);
+EXTENSION_COMMENT : (BLOCK_COMMENT | LINE_COMMENT) -> channel(HIDDEN);
 
 mode VERSION_DIRECTIVE_MODE;
-NEWLINE_11  : NEWLINE                           -> channel(HIDDEN), type(WHITE_SPACE), popMode;
-NUMBER      : [0-9]+;
-PROFILE     : ('core' | 'compatibility' | 'es');
-SPACE_TAB_7 : SPACE_TAB                         -> channel(HIDDEN), type(WHITE_SPACE);
+NEWLINE_11      : NEWLINE -> channel(HIDDEN), type(WHITE_SPACE), popMode;
+NUMBER          : [0-9]+;
+PROFILE         : ('core' | 'compatibility' | 'es');
+SPACE_TAB_7     : SPACE_TAB -> channel(HIDDEN), type(WHITE_SPACE);
+VERSION_COMMENT : (BLOCK_COMMENT | LINE_COMMENT) -> channel(HIDDEN);
 
 fragment DECIMAL_CONSTANT    : [1-9] [0-9]*;
 fragment DIGIT_SEQUENCE      : [0-9]+;
@@ -381,7 +316,6 @@ fragment FLOAT_SUFFIX        : [fF];
 fragment FRACTIONAL_CONSTANT : '.' DIGIT_SEQUENCE | DIGIT_SEQUENCE '.' DIGIT_SEQUENCE?;
 fragment HEX_CONSTANT        : '0' [xX] [0-9a-fA-F]+;
 fragment INTEGER_SUFFIX      : [uU];
-fragment MACRO_ARGS          : '(' (MACRO_ARGS | ~ [()])* ')';
-fragment NEWLINE             : '\r'? '\n';
+fragment NEWLINE             : '\r\n' | '\r' | '\n';
 fragment OCTAL_CONSTANT      : '0' [0-7]*;
 fragment SPACE_TAB           : [ \t]+;

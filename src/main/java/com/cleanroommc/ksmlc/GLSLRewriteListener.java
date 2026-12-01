@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStreamRewriter;
 import org.antlr.v4.runtime.misc.Interval;
 import org.jspecify.annotations.Nullable;
@@ -30,6 +31,7 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
     private final GLSLPostStrippingContext.Builder builder;
     private final int fileId;
     private final int lineOffset;
+    private final PreprocessorDirectives preprocessorDirectives;
     private final Set<String> imported = new HashSet<>();
     private final Set<String> nativeNames = new HashSet<>();
     private final Map<ParserRuleContext, Set<String>> structNames = new IdentityHashMap<>();
@@ -45,7 +47,8 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
             List<KSMLFileContext> selected,
             GLSLPostStrippingContext.Builder builder,
             int fileId,
-            int lineOffset) {
+            int lineOffset,
+            PreprocessorDirectives preprocessorDirectives) {
 
         this.rewriter = rewriter;
         this.source = source;
@@ -53,6 +56,7 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
         this.builder = builder;
         this.fileId = fileId;
         this.lineOffset = lineOffset;
+        this.preprocessorDirectives = preprocessorDirectives;
         contexts.forEach(ctx -> modules.putIfAbsent(ctx.moduleName, ctx));
         version = new GLVersion(110, null);
     }
@@ -71,6 +75,7 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
                 Utils.error(source, Utils.spanFromToken(meta.start), "Duplicate import of module \"%s\"", name);
                 continue;
             }
+
             var importSpan = Utils.spanFromToken(meta.start);
             importOrigins.put(name, importSpan);
             var target = modules.get(name);
@@ -103,7 +108,16 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
 
     @Override
     public void enterVersion_directive(GLSLParser.Version_directiveContext ctx) {
-        if (seenVersion || seenDeclaration) {
+        boolean precededByDirective = false;
+        for (int i = 0; i < ctx.start.getTokenIndex(); i++) {
+            var token = rewriter.getTokenStream().get(i);
+            if (token.getChannel() == Token.HIDDEN_CHANNEL && token.getText().startsWith("#")) {
+                precededByDirective = true;
+                break;
+            }
+        }
+
+        if (seenVersion || seenDeclaration || precededByDirective) {
             Utils.error(source, Utils.spanFromToken(ctx.start), "\"#version\" must appear once before shader code");
         }
 
@@ -122,7 +136,7 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
 
     @Override
     public void enterExtension_directive(GLSLParser.Extension_directiveContext ctx) {
-        if (ctx.getParent().getParent() instanceof GLSLParser.Translation_unitContext) {
+        if (!seenDeclaration && preprocessorDirectives.depths.floorEntry(ctx.start.getTokenIndex()) == null) {
             builder.addExtension(rewriter.getText(Interval.of(ctx.start.getTokenIndex(), ctx.stop.getTokenIndex())));
             deleteTokens(ctx.start, ctx.stop);
         }
@@ -131,11 +145,32 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
     @Override
     public void enterExternal_declaration(GLSLParser.External_declarationContext ctx) {
         seenDeclaration = true;
-        rewriter.insertBefore(ctx.start, String.format("\n#line %d %d\n", ctx.start.getLine() + lineOffset, fileId));
+        String text = source.source();
+        int offset = ctx.start.getStartIndex();
+        int lineStart = Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('\r', offset - 1)) + 1;
+        String prefix = text.substring(lineStart, offset);
+        boolean startsLine = prefix.isBlank();
+        rewriter.insertBefore(ctx.start, String.format("%s#line %d %d\n%s",
+                startsLine ? "" : "\n", ctx.start.getLine() + lineOffset, fileId, startsLine ? prefix : ""));
     }
 
     @Override
     public void exitTranslation_unit(GLSLParser.Translation_unitContext ctx) {
+        preprocessorDirectives.rewrite(0, rewriter.getTokenStream().size() - 1, modules.keySet(), ref -> {
+            var target = modules.get(ref.module());
+            if (target == null) {
+                Utils.error(source, ref.span(), "Unresolved module \"%s\"", ref.module());
+            } else if (!imported.contains(ref.module())) {
+                Utils.error(source, ref.span(), "Module \"%s\" must be imported with \"// @import\"", ref.module());
+            } else {
+                KSMLChecker.checkCall(source, ref, target, true);
+            }
+        },
+        (name, span) -> {
+            if (structNames.values().stream().noneMatch(names -> names.contains(name))) {
+                unqualifiedFunctionCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name, span));
+            }
+        }, true, version);
         KSMLChecker.checkUnqualifiedCalls(source, unqualifiedFunctionCalls, selected, nativeNames);
         for (var module : selected) {
             var required = GLVersion.parse(module.sourceFile, module.glVersion, module.glProfile,
@@ -176,7 +211,7 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
     @Override
     public void enterTypeConstructor(GLSLParser.TypeConstructorContext ctx) {
         var type = ctx.type_specifier().type_specifier_nonarray().type_name();
-        if (type != null && !Utils.nameVisible(ctx, structNames, type.getText())) {
+        if (type != null && !preprocessorDirectives.isMacro(type.getText(), ctx.start) && !Utils.nameVisible(ctx, structNames, type.getText())) {
             unqualifiedFunctionCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(type.getText(),
                     Utils.spanFromToken(type.IDENTIFIER().getSymbol())));
         }
@@ -187,38 +222,66 @@ public class GLSLRewriteListener extends GLSLParserBaseListener implements Rewri
         if (ctx.postfix_expression() instanceof GLSLParser.PrimaryContext primary
                 && primary.primary_expression().variable_identifier() != null) {
             var name = primary.primary_expression().variable_identifier().IDENTIFIER().getSymbol();
-            if (!Utils.nameVisible(ctx, structNames, name.getText())) {
+            if (!preprocessorDirectives.isMacro(name.getText(), name) && !Utils.nameVisible(ctx, structNames, name.getText())) {
                 unqualifiedFunctionCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name.getText(), Utils.spanFromToken(name)));
             }
             return;
         }
 
-        if (!(ctx.postfix_expression() instanceof GLSLParser.MemberAccessContext member)
-                || !(member.postfix_expression() instanceof GLSLParser.PrimaryContext primary)
-                || (primary.primary_expression().variable_identifier() == null
-                && primary.primary_expression().module_keyword() == null)
+        if (ctx.postfix_expression() instanceof GLSLParser.MemberAccessContext member) {
+            var parameters = ctx.function_call_parameters();
+            int count = parameters == null || parameters.VOID() != null ? 0 : parameters.assignment_expression().size();
+            if (parameters != null && preprocessorDirectives.containsMacro(parameters.start, parameters.stop)) {
+                count = -1;
+            }
+            rewriteMember(member, count);
+        }
+    }
+
+    @Override
+    public void enterMemberAccess(GLSLParser.MemberAccessContext ctx) {
+        if (ctx.getParent() instanceof GLSLParser.FunctionCallContext call && call.postfix_expression() == ctx) {
+            return;
+        }
+        if (!(ctx.postfix_expression() instanceof GLSLParser.PrimaryContext target) || !modules.containsKey(target.getText())) {
+            return;
+        }
+
+        for (ParserRuleContext scope = ctx.getParent(); scope != null; scope = scope.getParent()) {
+            String name = null;
+            if (scope instanceof GLSLParser.FunctionCallContext call && call.postfix_expression() instanceof GLSLParser.PrimaryContext primary) {
+                name = primary.getText();
+            } else if (scope instanceof GLSLParser.TypeConstructorContext call) {
+                name = call.type_specifier().getText();
+            }
+            if (name != null && preprocessorDirectives.isMacro(name, scope.start)) {
+                rewriteMember(ctx, -1);
+                return;
+            }
+        }
+    }
+
+    private void rewriteMember(GLSLParser.MemberAccessContext member, int count) {
+        if (!(member.postfix_expression() instanceof GLSLParser.PrimaryContext primary)
+                || (primary.primary_expression().variable_identifier() == null && primary.primary_expression().module_keyword() == null)
                 || member.field_selection().variable_identifier() == null) {
             return;
         }
 
-        String module = primary.primary_expression().getText();
+        String module = primary.getText();
         String name = member.field_selection().getText();
         var target = modules.get(module);
-        var parameters = ctx.function_call_parameters();
-        int count = parameters == null || parameters.VOID() != null
-                ? 0
-                : parameters.assignment_expression().size();
         if (target == null && "length".equals(name) && count == 0) {
             return;
         }
 
         if (target == null) {
-            Utils.error(source, Utils.spanFromToken(ctx.start), "Unresolved module \"%s\"", module);
+            Utils.error(source, Utils.spanFromToken(member.start), "Unresolved module \"%s\"", module);
         } else if (!imported.contains(module)) {
-            Utils.error(source, Utils.spanFromToken(ctx.start), "Module \"%s\" must be imported with \"// @import\"", module);
+            Utils.error(source, Utils.spanFromToken(member.start), "Module \"%s\" must be imported with \"// @import\"", module);
         } else {
             KSMLChecker.checkCall(source, new KSMLFileContext.ModuleMemberReference(module, name,
-                    Utils.spanFromToken(ctx.start), version, count), target, true);
+                    Utils.spanFromToken(member.start), version, count), target, true);
             rewriter.replace(member.start, member.stop, Utils.synthesizeExportedMemberName(module, name));
         }
     }

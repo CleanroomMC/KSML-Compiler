@@ -18,8 +18,7 @@ KSMLCompiler compiler = new KSMLCompiler(
         SourceFile.fromResource("math.ksml"),
         SourceFile.fromResource("functional.ksml")
     },
-    new String[] { "PBR" },
-    "core"
+    new String[] { "PBR" }
 );
 
 String glsl = compiler.compile();

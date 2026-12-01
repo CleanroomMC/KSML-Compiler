@@ -65,6 +65,7 @@ public class KSMLCompiler {
                 GLSLLexer::new,
                 GLSLParser::new,
                 GLSLParser::translation_unit,
+                GLSLLexer.PREPROCESSOR_DIRECTIVE,
                 GeneralErrorListener::new);
 
         failOnErrors(sources, diagnosticStream, enableColor);
@@ -95,6 +96,7 @@ public class KSMLCompiler {
                     KSMLLexer::new,
                     KSMLParser::new,
                     KSMLParser::ksmlTranslationUnit,
+                    KSMLLexer.PREPROCESSOR_DIRECTIVE,
                     GeneralErrorListener::new);
 
             if (source.reportBuilder().containsError()) {
@@ -102,7 +104,7 @@ public class KSMLCompiler {
             }
 
             new ParseTreeWalker().walk(new KSMLRewriteListener(parsed.rewriter(), source, contextBuilder,
-                    fileId, enabledFeatures, lineOffset), parsed.tree());
+                    fileId, enabledFeatures, lineOffset, parsed.preprocessorDirectives()), parsed.tree());
 
             if (source.reportBuilder().containsError()) {
                 continue;
@@ -122,7 +124,7 @@ public class KSMLCompiler {
         var selected = new ArrayList<KSMLFileContext>();
         var postBuilder = new GLSLPostStrippingContext.Builder();
         new ParseTreeWalker().walk(new GLSLRewriteListener(parsedShader.rewriter(), shader, contexts,
-                selected, postBuilder, ksmlSources.length, lineOffset), parsedShader.tree());
+                selected, postBuilder, ksmlSources.length, lineOffset, parsedShader.preprocessorDirectives()), parsedShader.tree());
         var strippedGLSL = parsedShader.rewriter().getText();
 
         new KSMLChecker(selected).check();
@@ -167,14 +169,14 @@ public class KSMLCompiler {
     }
 
     private void assembleGLSLVersion(final GLSLPostStrippingContext ctx, final StringBuilder builder) {
-        builder.append("/* GLSL SHADER PRE-DEFINITIONS */\n");
         if (ctx.version != null) {
             builder.append("#version ").append(ctx.version);
             if (ctx.versionProfile != null) {
                 builder.append(' ').append(ctx.versionProfile);
             }
-            builder.append('\n');
+            builder.append("\n\n");
         }
+        builder.append("/* GLSL SHADER PRE-DEFINITIONS */\n");
         builder.append(ctx.extensions);
     }
 
@@ -227,6 +229,7 @@ public class KSMLCompiler {
             Function<CharStream, LE> lexerCtor,
             Function<TokenStream, PA> parserCtor,
             Function<PA, T> topRuleApplier,
+            int directiveType,
             Function<SourceFile, EL> errorListener) {
 
         CharStream sourceStream = new ANTLRInputStream(source.source().toCharArray(), source.source().length());
@@ -237,10 +240,13 @@ public class KSMLCompiler {
         lexer.addErrorListener(errorListener.apply(source));
         parser.removeErrorListeners();
         parser.addErrorListener(errorListener.apply(source));
+        tokenStream.fill();
+        var rewriter = new TokenStreamRewriter(tokenStream);
+        var preprocessorDirectives = new PreprocessorDirectives(source, rewriter, directiveType);
         T parseTree = topRuleApplier.apply(parser);
-        return new ParsedSource<>(new TokenStreamRewriter(tokenStream), parseTree);
+        return new ParsedSource<>(rewriter, parseTree, preprocessorDirectives);
     }
 
-    private record ParsedSource<T extends ParseTree>(TokenStreamRewriter rewriter, T tree) {
+    private record ParsedSource<T extends ParseTree>(TokenStreamRewriter rewriter, T tree, PreprocessorDirectives preprocessorDirectives) {
     }
 }

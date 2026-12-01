@@ -8,8 +8,7 @@ import java.util.Set;
 
 public class KSMLChecker {
 
-    // Desktop GLSL built-ins, including compatibility functions. Name recognition only;
-    // signature and version validation remain the responsibility of the GLSL compiler.
+    // Desktop GLSL built-ins, including compatibility functions.
     // https://github.com/KhronosGroup/GLSL/blob/main/chapters/builtinfunctions.adoc
     private static final Set<String> GLSL_BUILTIN_FUNCTIONS = Set.of(
             "EmitStreamVertex", "EmitVertex", "EndPrimitive", "EndStreamPrimitive", "abs", "acos", "acosh", "all",
@@ -71,8 +70,7 @@ public class KSMLChecker {
             }
 
             checkUnqualifiedCalls(ctx.sourceFile, ctx.unqualifiedFunctionCalls,
-                    contexts.stream().filter(target -> target.moduleName.equals(ctx.moduleName)
-                            || ctx.requiredModules.contains(target.moduleName)).toList(), Set.of());
+                    contexts.stream().filter(target -> target.moduleName.equals(ctx.moduleName) || ctx.requiredModules.contains(target.moduleName)).toList(), Set.of());
 
             for (var ref : ctx.moduleMemberReferences) {
                 if (!ctx.moduleName.equals(ref.module()) && !ctx.requiredModules.contains(ref.module())) {

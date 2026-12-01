@@ -15,6 +15,9 @@ int add_checked(int a, int b)
 @code """
 int add_checked(int a, int b, bool f)
 {
+#ifdef
+    functional.id(a);
+#endif
     return a + b;
 }
 """

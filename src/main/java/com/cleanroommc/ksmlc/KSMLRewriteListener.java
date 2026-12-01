@@ -23,7 +23,10 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
     private final int fileId;
     private final Set<String> features;
     private final int lineOffset;
+    private final PreprocessorDirectives preprocessorDirectives;
     private final Map<ParserRuleContext, Set<String>> structNames = new IdentityHashMap<>();
+    private final Set<String> macroStructNames = new HashSet<>();
+    private final ArrayList<KSMLFileContext.UnqualifiedFunctionCall> macroCalls = new ArrayList<>();
     private final Set<String> dependencies = new HashSet<>();
     private int lastRequiresLine = -1;
     private @Nullable String moduleName;
@@ -38,7 +41,8 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
             KSMLFileContext.Builder builder,
             int fileId,
             Set<String> features,
-            int lineOffset) {
+            int lineOffset,
+            PreprocessorDirectives preprocessorDirectives) {
 
         this.rewriter = rewriter;
         this.source = source;
@@ -46,6 +50,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
         this.fileId = fileId;
         this.features = features;
         this.lineOffset = lineOffset;
+        this.preprocessorDirectives = preprocessorDirectives;
     }
 
     private boolean isEnabled(KsmlDeclarationContext declaration) {
@@ -97,6 +102,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
         functionVersion = moduleVersion;
         structNames.clear();
         if (!enabled) {
+            preprocessorDirectives.exclude(ctx.start, ctx.stop);
             deleteTokens(ctx.start, ctx.stop);
             return;
         }
@@ -175,6 +181,33 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
         rewriter.insertBefore(ctx.start, String.format("\n#line %d %d\n", ctx.start.getLine() + lineOffset, fileId));
     }
 
+    @Override
+    public void exitKsmlDeclaration(KsmlDeclarationContext ctx) {
+        if (enabled) {
+            var modules = new HashSet<>(dependencies);
+            modules.add(Objects.requireNonNull(moduleName));
+            preprocessorDirectives.rewrite(ctx.start.getTokenIndex(), ctx.stop.getTokenIndex(), modules,
+                    ref -> builder.addModuleMemberReference(ref.module(), ref.memberName(), ref.span(), ref.callerVersion(), ref.argumentCount()),
+                    (name, span) -> macroCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name, span)),
+                    false, functionVersion);
+        }
+    }
+
+    @Override
+    public void exitKsmlTranslationUnit(KsmlTranslationUnitContext ctx) {
+        var modules = new HashSet<>(dependencies);
+        modules.add(Objects.requireNonNull(moduleName));
+        preprocessorDirectives.rewrite(0, rewriter.getTokenStream().size() - 1, modules,
+                ref -> builder.addModuleMemberReference(ref.module(), ref.memberName(), ref.span(), ref.callerVersion(), ref.argumentCount()),
+                (name, span) -> macroCalls.add(new KSMLFileContext.UnqualifiedFunctionCall(name, span)),
+                false, moduleVersion);
+        for (var call : macroCalls) {
+            if (!macroStructNames.contains(call.name())) {
+                builder.addUnqualifiedFunctionCall(call.name(), call.span());
+            }
+        }
+    }
+
     private void addExportedWrapper(Function_prototypeContext prototype) {
         String moduleName = Objects.requireNonNull(this.moduleName, "moduleName");
         String name = prototype.IDENTIFIER().getText();
@@ -223,6 +256,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
     @Override
     public void enterStruct_specifier(Struct_specifierContext ctx) {
         if (enabled && ctx.IDENTIFIER() != null) {
+            macroStructNames.add(ctx.IDENTIFIER().getText());
             ParserRuleContext scope = ctx;
             while (scope.getParent() != null
                     && !(scope instanceof Compound_statementContext)
@@ -239,7 +273,7 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
     @Override
     public void enterTypeConstructor(TypeConstructorContext ctx) {
         var type = ctx.type_specifier().type_specifier_nonarray().type_name();
-        if (enabled && type != null && !Utils.nameVisible(ctx, structNames, type.getText())) {
+        if (enabled && type != null && !preprocessorDirectives.isMacro(type.getText(), ctx.start) && !Utils.nameVisible(ctx, structNames, type.getText())) {
             builder.addUnqualifiedFunctionCall(type.getText(), Utils.spanFromToken(type.IDENTIFIER().getSymbol()));
         }
     }
@@ -252,26 +286,57 @@ public class KSMLRewriteListener extends KSMLParserBaseListener implements Rewri
 
         var parameters = ctx.function_call_parameters();
         int count = parameters == null || parameters.VOID() != null ? 0 : parameters.assignment_expression().size();
+        if (parameters != null && preprocessorDirectives.containsMacro(parameters.start, parameters.stop)) {
+            count = -1;
+        }
         if (ctx.postfix_expression() instanceof PrimaryContext primary && primary.primary_expression().variable_identifier() != null) {
             var name = primary.primary_expression().variable_identifier().IDENTIFIER().getSymbol();
-            if (!Utils.nameVisible(ctx, structNames, name.getText())) {
+            if (!preprocessorDirectives.isMacro(name.getText(), name) && !Utils.nameVisible(ctx, structNames, name.getText())) {
                 builder.addUnqualifiedFunctionCall(name.getText(), Utils.spanFromToken(name));
             }
-        } else if (ctx.postfix_expression() instanceof MemberAccessContext member
-                && member.postfix_expression() instanceof PrimaryContext primary
-                && (primary.primary_expression().variable_identifier() != null
-                || primary.primary_expression().module_keyword() != null)
-                && member.field_selection().variable_identifier() != null) {
+        } else if (ctx.postfix_expression() instanceof MemberAccessContext member) {
+            rewriteMember(member, count);
+        }
+    }
 
-            String module = primary.primary_expression().getText();
-            String name = member.field_selection().getText();
-            if ("length".equals(name) && count == 0 && !module.equals(moduleName) && !dependencies.contains(module)) {
+    @Override
+    public void enterMemberAccess(MemberAccessContext ctx) {
+        if (!enabled || ctx.getParent() instanceof FunctionCallContext call && call.postfix_expression() == ctx) {
+            return;
+        }
+        if (!(ctx.postfix_expression() instanceof PrimaryContext target) || !target.getText().equals(moduleName) && !dependencies.contains(target.getText())) {
+            return;
+        }
+
+        for (ParserRuleContext scope = ctx.getParent(); scope != null; scope = scope.getParent()) {
+            String name = null;
+            if (scope instanceof FunctionCallContext call && call.postfix_expression() instanceof PrimaryContext primary) {
+                name = primary.getText();
+            } else if (scope instanceof TypeConstructorContext call) {
+                name = call.type_specifier().getText();
+            }
+            if (name != null && preprocessorDirectives.isMacro(name, scope.start)) {
+                rewriteMember(ctx, -1);
                 return;
             }
-
-            builder.addModuleMemberReference(module, name, Utils.spanFromToken(ctx.start), functionVersion, count);
-            rewriter.replace(member.start, member.stop, Utils.synthesizeModuleMemberName(module, name));
         }
+    }
+
+    private void rewriteMember(MemberAccessContext member, int count) {
+        if (!(member.postfix_expression() instanceof PrimaryContext primary)
+                || (primary.primary_expression().variable_identifier() == null && primary.primary_expression().module_keyword() == null)
+                || member.field_selection().variable_identifier() == null) {
+            return;
+        }
+
+        String module = primary.getText();
+        String name = member.field_selection().getText();
+        if ("length".equals(name) && count == 0 && !module.equals(moduleName) && !dependencies.contains(module)) {
+            return;
+        }
+
+        builder.addModuleMemberReference(module, name, Utils.spanFromToken(member.start), functionVersion, count);
+        rewriter.replace(member.start, member.stop, Utils.synthesizeModuleMemberName(module, name));
     }
 
     @Override
