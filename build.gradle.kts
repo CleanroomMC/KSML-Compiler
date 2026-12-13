@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.cleanroommc"
-version = "1.0.0"
+version = "1.0.1"
 
 repositories {
     mavenCentral()
@@ -20,7 +20,7 @@ dependencies {
     antlr("org.antlr:antlr4:4.5")
 
     implementation("org.anarres:jcpp:1.4.14")
-    implementation("com.github.ChAoSUnItY:Nenggao:1.4.3")
+    implementation("com.github.ChAoSUnItY:Nenggao:1.4.4")
 
     testImplementation(platform("org.junit:junit-bom:5.10.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")
